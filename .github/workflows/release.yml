@@ -2,9 +2,9 @@
 # and publish a GitHub Release with auto-generated notes plus a thanks section
 # for the people whose issue reports the release closes.
 #
-# The DMG is ad-hoc signed unless the APPLE_* secrets are configured —
-# downloads need `xattr -dr com.apple.quarantine`, same as every release so
-# far (see README). Secrets for a signed + notarized release:
+# The DMG is Developer ID signed and notarized when the APPLE_* secrets are
+# configured (current releases); without them it falls back to ad-hoc, and
+# downloads need `xattr -dr com.apple.quarantine`. Secrets:
 #   APPLE_CERTIFICATE            base64 .p12 Developer ID certificate
 #   APPLE_CERTIFICATE_PASSWORD   its password
 #   APPLE_SIGNING_IDENTITY       e.g. "Developer ID Application: …"
