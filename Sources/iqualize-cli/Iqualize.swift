@@ -6,7 +6,7 @@ struct Iqualize: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "iqualize",
         abstract: "Control a running iQualize instance from the command line.",
-        subcommands: [Status.self, Version.self, Presets.self, PresetCommand.self, Bypass.self, Gain.self, Balance.self, Limiter.self, Capture.self, Spectrum.self, Band.self, Tldr.self],
+        subcommands: [Status.self, Version.self, Presets.self, PresetCommand.self, Bypass.self, Gain.self, Balance.self, Limiter.self, Capture.self, Spectrum.self, Band.self, Apps.self, Mute.self, BypassApp.self, Tldr.self],
         defaultSubcommand: Status.self
     )
 

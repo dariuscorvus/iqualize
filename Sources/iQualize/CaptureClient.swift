@@ -146,26 +146,65 @@ final class CaptureClient: @unchecked Sendable {
     /// (see CaptureTapChoice); the handshake reports which format it chose.
     /// A helper that fails to start with the offer is relaunched without it,
     /// so a device whose direct tap breaks still gets the global tap.
-    func start(helperURL: URL, deviceUID: String? = nil) throws {
+    /// `routing` is the App Mixer's current per-process routing, passed as
+    /// startup arguments so a relaunched helper builds its first tap with
+    /// it; later changes go through `sendRouting(_:)`.
+    func start(helperURL: URL, deviceUID: String? = nil,
+               routing: CaptureProcessRouting = .empty) throws {
         do {
-            try launch(helperURL: helperURL, deviceUID: deviceUID)
+            try launch(helperURL: helperURL, deviceUID: deviceUID, routing: routing)
         } catch CaptureClientError.helperStartupFailed(let failure) where deviceUID != nil {
             os_log(.error, log: clientLog,
                    "capture helper failed with a device tap (stage %{public}@); retrying with the global tap",
                    failure.stage.rawValue)
-            try launch(helperURL: helperURL, deviceUID: nil)
+            try launch(helperURL: helperURL, deviceUID: nil, routing: routing)
         }
     }
 
-    private func launch(helperURL: URL, deviceUID: String?) throws {
+    /// Sends the complete App Mixer routing to the running helper as one
+    /// control line on its stdin. Returns false when there is no live helper
+    /// or the write fails; the next helper start carries the routing anyway.
+    @discardableResult
+    func sendRouting(_ routing: CaptureProcessRouting) -> Bool {
+        guard !intentionallyStopping,
+              let pipe = process?.standardInput as? Pipe,
+              let line = try? routing.encodedLine() else { return false }
+        let fd = pipe.fileHandleForWriting.fileDescriptor
+        // A helper that just died leaves a broken pipe. Without this, the
+        // write would raise SIGPIPE and take the whole app down.
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        return line.withUnsafeBytes { buf -> Bool in
+            guard var p = buf.baseAddress else { return false }
+            var remaining = buf.count
+            while remaining > 0 {
+                let n = write(fd, p, remaining)
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 {
+                    os_log(.error, log: clientLog,
+                           "routing write to capture helper failed: errno %{public}d", errno)
+                    return false
+                }
+                remaining -= n
+                p = p.advanced(by: n)
+            }
+            return true
+        }
+    }
+
+    private func launch(helperURL: URL, deviceUID: String?, routing: CaptureProcessRouting) throws {
         guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
             throw CaptureClientError.helperMissing(path: helperURL.path)
         }
 
         let proc = Process()
         proc.executableURL = helperURL
+        var arguments: [String] = []
         if let deviceUID {
-            proc.arguments = [CaptureTapChoice.deviceUIDArgument, deviceUID]
+            arguments += [CaptureTapChoice.deviceUIDArgument, deviceUID]
+        }
+        arguments += routing.arguments
+        if !arguments.isEmpty {
+            proc.arguments = arguments
         }
         let stdoutPipe = Pipe()
         let stdinPipe = Pipe()

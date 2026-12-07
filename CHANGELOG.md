@@ -2,6 +2,11 @@
 
 All notable changes to iQualize will be documented in this file.
 
+## [0.62.0] - 2026-12-07
+
+### Added
+- App Mixer: silence individual apps or processes, or let them play natively past the EQ (#212). An app rule is saved by bundle ID and also covers the app's helper processes, so muting Claude silences the Chromium audio service that actually plays its videos. A PID mutes or bypasses just that process until it exits. Controlled from the CLI for now: `iqualize apps`, `iqualize mute`, `iqualize bypass-app`; `iqualize status` reports the active routing. Silenced processes are excluded from the EQ tap and held in a second, never-read mute tap anchored in its own private aggregate, so changes take effect in about 20 ms without restarting capture. Muting wins over the call pass-through (#131).
+
 ## [0.61.0] - 2026-10-22
 
 ### Changed

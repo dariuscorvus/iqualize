@@ -185,6 +185,16 @@ Accessible via the gear icon in the EQ window, the Settings item in the menu bar
 - Codesigned for stable TCC permissions across rebuilds
 - Built with Swift Package Manager — no Xcode project needed
 
+### App Mixer
+
+- Silence a single app without touching the rest of your audio, for example a video that keeps playing in another app's built-in browser
+- Let an app play natively past the EQ (handy for DAWs and other audio tools that should hear the unprocessed signal)
+- Works per app, or per process when two instances of the same app play at once
+- An app rule also covers the helper processes that actually play its sound (Electron/Chromium apps like Claude, Slack or Discord play audio from a separate helper)
+- Rules for apps are saved and apply automatically whenever the app plays; muting a single process lasts until it quits
+- Muting wins over the call pass-through: a muted app that picks up the microphone stays muted
+- Works while capture is on; for now it's controlled from the command line (`iqualize apps`, `iqualize mute`, `iqualize bypass-app`)
+
 ### Command Line
 
 Control a running iQualize instance from the terminal — skip the menu bar entirely, and
@@ -205,6 +215,9 @@ iqualize preset "Bass Boost"   # switch the active preset by name or ID
 iqualize bypass [on|off|toggle]
 iqualize gain input [<dB>]     # omit the value to read the current one
 iqualize gain output [<dB>]
+iqualize apps [--all]          # processes playing audio and their App Mixer state
+iqualize mute <pid|bundle-id> [on|off|toggle]        # a bundle ID is saved as a rule
+iqualize bypass-app <pid|bundle-id> [on|off|toggle]  # play past the EQ
 ```
 
 If iQualize isn't running, the CLI launches it and retries for about 5 seconds before

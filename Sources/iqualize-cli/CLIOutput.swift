@@ -113,8 +113,25 @@ func formatStatus(_ status: CLIStatusPayload) -> String {
     if let restarts = status.captureHelperRestarts, restarts > 0 {
         lines += "\nCapture helper restarts: \(restarts)"
     }
+    if let line = formatAppMixerStatus(status) {
+        lines += "\n" + line
+    }
     if hasRuntimeDiagnostics(status) {
         lines += "\n" + formatRuntimeDiagnostics(status)
     }
     return lines
+}
+
+/// One status line for the App Mixer, or nil when it has nothing to report
+/// (or the app predates it).
+func formatAppMixerStatus(_ status: CLIStatusPayload) -> String? {
+    let mutedPIDs = status.appMixerMutedPIDs ?? []
+    let bypassedPIDs = status.appMixerBypassedPIDs ?? []
+    let mutedRules = status.appMixerMutedApps ?? []
+    let bypassedRules = status.appMixerBypassedApps ?? []
+    guard !(mutedPIDs.isEmpty && bypassedPIDs.isEmpty && mutedRules.isEmpty && bypassedRules.isEmpty) else {
+        return nil
+    }
+    return "App Mixer: \(mutedPIDs.count) muted, \(bypassedPIDs.count) bypassed process(es); "
+        + "\(mutedRules.count + bypassedRules.count) saved rule(s) (see iqualize apps)"
 }
