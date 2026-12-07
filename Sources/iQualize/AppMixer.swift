@@ -116,6 +116,7 @@ enum AppMixerTarget: Equatable {
     }
 }
 
+@available(macOS 14.2, *)
 @MainActor
 final class AppMixerController {
     private let audioEngine: AudioEngine
