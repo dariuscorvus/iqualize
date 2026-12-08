@@ -154,6 +154,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
         bypassItem.state = audioEngine.bypassed ? .on : .off
         menu.addItem(bypassItem)
 
+        menu.addItem(AppMixerMenuBuilder.makeItem(controller: appMixer,
+                                                  captureRunning: audioEngine.isRunning))
+
         menu.addItem(.separator())
 
         // Output device (non-interactive) + device-pin toggle
@@ -256,6 +259,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 audioEngine: audioEngine, presetStore: presetStore, settings: settings, eqWindowController: eqWindowController)
+            settingsWindowController?.onAppMixerSettingsChanged = { [weak self] in
+                self?.appMixer.refresh()
+            }
         }
         settingsWindowController?.updateEQWindowController(eqWindowController)
         settingsWindowController?.showWindow(nil)
@@ -366,6 +372,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 audioEngine: audioEngine, presetStore: presetStore, settings: settings, eqWindowController: eqWindowController)
+            settingsWindowController?.onAppMixerSettingsChanged = { [weak self] in
+                self?.appMixer.refresh()
+            }
         }
         settingsWindowController?.updateEQWindowController(eqWindowController)
         settingsWindowController?.showWindow(nil)

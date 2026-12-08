@@ -198,4 +198,21 @@ final class AppMixerTests: XCTestCase {
         XCTAssertEqual(decoded.bypassedApps, state.bypassedApps)
         XCTAssertTrue(decoded.appMixerPerHelperRules)
     }
+
+    // MARK: - Menu grouping and diagnostics
+
+    func testGroupsCollectAHelperUnderItsApp() {
+        let groups = AppMixerGroup.make(from: all)
+        XCTAssertEqual(groups.map(\.name), ["Claude", "Music", "afplay"])
+        XCTAssertEqual(groups[0].pids, [100, 101])
+        XCTAssertTrue(groups[0].hasHelpers)
+        XCTAssertEqual(groups[0].ruleKey, "com.anthropic.claudefordesktop")
+        XCTAssertNil(groups[2].ruleKey)
+    }
+
+    func testDiagnosticsDescribeRouting() {
+        XCTAssertEqual(RuntimeDiagnosticsPresentation.formatRouting(.empty), "No processes muted or bypassed")
+        XCTAssertEqual(RuntimeDiagnosticsPresentation.formatRouting(CaptureProcessRouting(muted: [9, 3], bypassed: [4])),
+                       "Muted: PID 3, 9; Without EQ: PID 4")
+    }
 }

@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import IQCaptureProtocol
 
 /// Immutable, point-in-time runtime telemetry for the audio stack.
 ///
@@ -174,9 +175,13 @@ struct CoreAudioOutputDevice: Sendable, Equatable {
 struct AudioRuntimeDiagnosticsSnapshot: Sendable {
     let status: AudioRuntimeStatus
     let captureTelemetry: CaptureClient.Telemetry?
+    /// App Mixer PID sets handed to the capture helper.
+    let processRouting: CaptureProcessRouting
 
-    init(status: AudioRuntimeStatus, captureTelemetry: CaptureClient.Telemetry? = nil) {
+    init(status: AudioRuntimeStatus, captureTelemetry: CaptureClient.Telemetry? = nil,
+         processRouting: CaptureProcessRouting = .empty) {
         self.status = status
         self.captureTelemetry = captureTelemetry
+        self.processRouting = processRouting
     }
 }

@@ -98,6 +98,34 @@ enum AppMixerPolicy {
     }
 }
 
+/// The processes of one app, as the menu shows them: grouped by the app's
+/// rule key (its outermost bundle ID), or alone when outside any bundle.
+struct AppMixerGroup: Equatable, Sendable {
+    let name: String
+    /// Bundle ID an "Always ..." rule is saved under; nil outside a bundle.
+    let ruleKey: String?
+    let processes: [AudioProcessInfo]
+
+    var pids: [Int32] { processes.map(\.pid) }
+    var hasHelpers: Bool { processes.contains(where: \.isHelper) }
+    var isPlaying: Bool { processes.contains(where: \.isPlaying) }
+
+    /// Groups in catalog order, which is already sorted by app name.
+    static func make(from processes: [AudioProcessInfo]) -> [AppMixerGroup] {
+        var order: [String] = []
+        var byKey: [String: [AudioProcessInfo]] = [:]
+        for process in processes {
+            let key = process.appRuleKey ?? "pid:\(process.pid)"
+            if byKey[key] == nil { order.append(key) }
+            byKey[key, default: []].append(process)
+        }
+        return order.compactMap { key in
+            guard let members = byKey[key], let first = members.first else { return nil }
+            return AppMixerGroup(name: first.appName, ruleKey: first.appRuleKey, processes: members)
+        }
+    }
+}
+
 /// Target of a mixer command: one process, or every process of a bundle ID.
 enum AppMixerTarget: Equatable {
     case process(Int32)
@@ -216,6 +244,37 @@ final class AppMixerController {
                                  route: resolved.route.rawValue,
                                  routeSource: resolved.source?.rawValue)
         }
+    }
+
+    // MARK: Menu support
+
+    /// Apps worth listing: playing now, or routed by an override or rule.
+    func visibleGroups() -> [AppMixerGroup] {
+        refresh()
+        let visible = processes.filter { $0.isPlaying || resolvedRoute(for: $0).route != .normal }
+        return AppMixerGroup.make(from: visible)
+    }
+
+    /// The route all of a group's processes share, or nil when they differ.
+    func sharedRoute(of group: AppMixerGroup) -> AppRoute? {
+        let routes = Set(group.processes.map { resolvedRoute(for: $0).route })
+        return routes.count == 1 ? routes.first : nil
+    }
+
+    /// Sets `route` on each of the group's processes until they exit,
+    /// leaving any saved rule alone.
+    func setRoute(_ route: AppRoute, forProcessesOf group: AppMixerGroup) {
+        for pid in group.pids {
+            try? setRoute(route, for: .process(pid))
+        }
+    }
+
+    /// Saved rules whose app is not among `groups`, for the menu's rule list.
+    func rulesWithoutRunningApp(excluding groups: [AppMixerGroup]) -> [(key: String, route: AppRoute)] {
+        let shown = Set(groups.compactMap(\.ruleKey) + groups.flatMap { $0.processes.compactMap(\.bundleID) })
+        let rules = self.rules
+        return rules.mutedApps.filter { !shown.contains($0) }.map { ($0, AppRoute.muted) }
+            + rules.bypassedApps.filter { !shown.contains($0) }.map { ($0, AppRoute.bypassed) }
     }
 
     private func catalogProcess(_ pid: Int32) throws -> AudioProcessInfo {

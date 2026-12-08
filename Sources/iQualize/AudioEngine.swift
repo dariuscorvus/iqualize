@@ -465,7 +465,8 @@ final class AudioEngine {
     /// touching the graph. Diagnostics callers may invoke this while playback is
     /// active; it never starts, stops, or rebuilds audio resources.
     func runtimeDiagnosticsSnapshot() -> AudioRuntimeDiagnosticsSnapshot {
-        AudioRuntimeDiagnosticsSnapshot(status: runtimeStatus, captureTelemetry: captureTelemetry())
+        AudioRuntimeDiagnosticsSnapshot(status: runtimeStatus, captureTelemetry: captureTelemetry(),
+                                        processRouting: processRouting)
     }
 
     init() {

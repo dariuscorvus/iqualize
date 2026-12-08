@@ -1,4 +1,5 @@
 import Foundation
+import IQCaptureProtocol
 
 typealias RuntimeDiagnosticsSnapshot = AudioRuntimeDiagnosticsSnapshot
 
@@ -32,7 +33,8 @@ struct RuntimeDiagnosticsPresentation: Equatable {
             Row(label: "Lifecycle State", value: formatLifecycle(status.lifecycleState, userEnabled: status.userEnabled, isRunning: status.isRunning)),
             Row(label: "Rates Differ", value: ratesDiffer.map { $0 ? "Yes" : "No" } ?? unavailable),
             Row(label: "Drift/Resampling Status", value: driftResamplingStatus(telemetry: snapshot.captureTelemetry, ratesDiffer: ratesDiffer)),
-            Row(label: "Last Failure", value: format(status.lastFailure))
+            Row(label: "Last Failure", value: format(status.lastFailure)),
+            Row(label: "App Mixer", value: formatRouting(snapshot.processRouting))
         ]
 
         let report = (["iQualize Diagnostic Report"] + rows.map { "\($0.label): \($0.value)" }).joined(separator: "\n")
@@ -124,6 +126,21 @@ struct RuntimeDiagnosticsPresentation: Equatable {
         case .terminal(.unknown):
             return "Unknown terminal failure"
         }
+    }
+
+    static func formatRouting(_ routing: CaptureProcessRouting) -> String {
+        guard !routing.isEmpty else { return "No processes muted or bypassed" }
+        func list(_ pids: Set<Int32>) -> String {
+            pids.sorted().map(String.init).joined(separator: ", ")
+        }
+        var parts: [String] = []
+        if !routing.muted.isEmpty {
+            parts.append("Muted: PID \(list(routing.muted))")
+        }
+        if !routing.bypassed.isEmpty {
+            parts.append("Without EQ: PID \(list(routing.bypassed))")
+        }
+        return parts.joined(separator: "; ")
     }
 
     private static func statusSuffix(_ status: Int32?) -> String {

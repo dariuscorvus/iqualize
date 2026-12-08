@@ -193,7 +193,10 @@ Accessible via the gear icon in the EQ window, the Settings item in the menu bar
 - An app rule also covers the helper processes that actually play its sound (Electron/Chromium apps like Claude, Slack or Discord play audio from a separate helper)
 - Rules for apps are saved and apply automatically whenever the app plays; muting a single process lasts until it quits
 - Muting wins over the call pass-through: a muted app that picks up the microphone stays muted
-- Works while capture is on; for now it's controlled from the command line (`iqualize apps`, `iqualize mute`, `iqualize bypass-app`)
+- Menu bar → **App Mixer** lists every app playing audio. Each app's submenu has **Mute** and **Play Without EQ** (until the app quits) and **Always Mute** / **Always Play Without EQ** (saved rules). Saved rules for apps that aren't running are listed too; click one to remove it
+- Settings → Audio → **"App Mixer: control helper processes separately"** (off by default) lists an app's helper processes under it so each can be muted on its own; hold ⌥ on a helper to save a rule for just that helper
+- Works while capture is on. Also scriptable: `iqualize apps`, `iqualize mute`, `iqualize bypass-app`
+- Diagnostics shows which processes are muted or playing without EQ
 
 ### Command Line
 
