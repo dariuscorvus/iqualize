@@ -19,11 +19,15 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
     private var settingsWindowController: SettingsWindowController?
     private var helpWindowController: HelpWindowController?
     private var diagnosticsWindowController: DiagnosticsWindowController?
+    /// App Mixer (per-process mute / EQ bypass). Built before capture starts
+    /// so the first helper launch already carries the saved rules.
+    private let appMixer: AppMixerController
 
     init(audioEngine: AudioEngine, presetStore: PresetStore, settings: SettingsStore) {
         self.audioEngine = audioEngine
         self.presetStore = presetStore
         self.settings = settings
+        self.appMixer = AppMixerController(audioEngine: audioEngine, settings: settings)
         super.init()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -150,6 +154,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
         bypassItem.state = audioEngine.bypassed ? .on : .off
         menu.addItem(bypassItem)
 
+        menu.addItem(AppMixerMenuBuilder.makeItem(controller: appMixer,
+                                                  captureRunning: audioEngine.isRunning))
+
         menu.addItem(.separator())
 
         // Output device (non-interactive) + device-pin toggle
@@ -252,6 +259,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 audioEngine: audioEngine, presetStore: presetStore, settings: settings, eqWindowController: eqWindowController)
+            settingsWindowController?.onAppMixerSettingsChanged = { [weak self] in
+                self?.appMixer.refresh()
+            }
         }
         settingsWindowController?.updateEQWindowController(eqWindowController)
         settingsWindowController?.showWindow(nil)
@@ -362,6 +372,9 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
         if settingsWindowController == nil {
             settingsWindowController = SettingsWindowController(
                 audioEngine: audioEngine, presetStore: presetStore, settings: settings, eqWindowController: eqWindowController)
+            settingsWindowController?.onAppMixerSettingsChanged = { [weak self] in
+                self?.appMixer.refresh()
+            }
         }
         settingsWindowController?.updateEQWindowController(eqWindowController)
         settingsWindowController?.showWindow(nil)
@@ -1020,8 +1033,40 @@ final class MenuBarController: NSObject, NSMenuDelegate, CLICommandHandling {
             runtimeOutputDeviceChannelCount: runtime.outputDevice?.outputChannelCount,
             runtimeRatesDiffer: runtimeRatesDiffer,
             runtimeResamplingActive: runtimeResamplingActive,
-            runtimeUnavailableReason: runtimeUnavailableReason(from: runtime)
+            runtimeUnavailableReason: runtimeUnavailableReason(from: runtime),
+            appMixerMutedApps: settings.state.mutedApps,
+            appMixerBypassedApps: settings.state.bypassedApps,
+            appMixerMutedPIDs: appMixer.routing.muted.sorted(),
+            appMixerBypassedPIDs: appMixer.routing.bypassed.sorted()
         )
+    }
+
+    // MARK: - App Mixer (CLI)
+
+    func listAppMixerEntries() -> [CLIAppSummary] {
+        appMixer.summaries()
+    }
+
+    func setAppRoute(target: String, route: String) throws {
+        try appMixer.setRoute(try Self.appRoute(route), for: try Self.appMixerTarget(target))
+    }
+
+    func toggleAppRoute(target: String, route: String) throws {
+        try appMixer.toggleRoute(try Self.appRoute(route), for: try Self.appMixerTarget(target))
+    }
+
+    private static func appMixerTarget(_ text: String) throws -> AppMixerTarget {
+        guard let target = AppMixerTarget(text) else {
+            throw CLIHandlerError(message: "expected a PID or a bundle ID, got '\(text)'")
+        }
+        return target
+    }
+
+    private static func appRoute(_ text: String) throws -> AppRoute {
+        guard let route = AppRoute(rawValue: text) else {
+            throw CLIHandlerError(message: "unknown route '\(text)' (expected \(CLIAppRoute.all.joined(separator: ", ")))")
+        }
+        return route
     }
 
     private static func runtimeRatesDiffer(

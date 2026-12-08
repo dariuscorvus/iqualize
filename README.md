@@ -185,6 +185,19 @@ Accessible via the gear icon in the EQ window, the Settings item in the menu bar
 - Codesigned for stable TCC permissions across rebuilds
 - Built with Swift Package Manager — no Xcode project needed
 
+### App Mixer
+
+- Silence a single app without touching the rest of your audio, for example a video that keeps playing in another app's built-in browser
+- Let an app play natively past the EQ (handy for DAWs and other audio tools that should hear the unprocessed signal)
+- Works per app, or per process when two instances of the same app play at once
+- An app rule also covers the helper processes that actually play its sound (Electron/Chromium apps like Claude, Slack or Discord play audio from a separate helper)
+- Rules for apps are saved and apply automatically whenever the app plays; muting a single process lasts until it quits
+- Muting wins over the call pass-through: a muted app that picks up the microphone stays muted
+- Menu bar → **App Mixer** lists every app playing audio. Each app's submenu has **Mute** and **Play Without EQ** (until the app quits) and **Always Mute** / **Always Play Without EQ** (saved rules). Saved rules for apps that aren't running are listed too; click one to remove it
+- Settings → Audio → **"App Mixer: control helper processes separately"** (off by default) lists an app's helper processes under it so each can be muted on its own; hold ⌥ on a helper to save a rule for just that helper
+- Works while capture is on. Also scriptable: `iqualize apps`, `iqualize mute`, `iqualize bypass-app`
+- Diagnostics shows which processes are muted or playing without EQ
+
 ### Command Line
 
 Control a running iQualize instance from the terminal — skip the menu bar entirely, and
@@ -205,6 +218,9 @@ iqualize preset "Bass Boost"   # switch the active preset by name or ID
 iqualize bypass [on|off|toggle]
 iqualize gain input [<dB>]     # omit the value to read the current one
 iqualize gain output [<dB>]
+iqualize apps [--all]          # processes playing audio and their App Mixer state
+iqualize mute <pid|bundle-id> [on|off|toggle]        # a bundle ID is saved as a rule
+iqualize bypass-app <pid|bundle-id> [on|off|toggle]  # play past the EQ
 ```
 
 If iQualize isn't running, the CLI launches it and retries for about 5 seconds before
@@ -246,7 +262,7 @@ The shared-memory ring buffer decouples the helper's real-time IOProc callback f
 
 ## Output Handling
 
-iQualize captures audio at the tap's native sample rate; AVAudioEngine's output node converts it to whatever rate the current output device needs, so playback stays correct across device switches. Bluetooth sends stereo (2ch) only — SBC, AAC, and aptX all max out at 2 channels. If your speaker system supports 5.1 — a Teufel Concept E via USB, say — the hardware handles channel routing and upmixing (Dolby Pro Logic II etc) on its end.
+iQualize normally captures through a global stereo tap, which Core Audio delivers at a fixed rate (48 kHz on every configuration measured so far). When the output is wired or USB stereo hardware running at another rate — a 44.1 kHz headphone jack, a 96 kHz DAC — it taps that device directly instead, so audio reaches the EQ and the output at the device's own rate with no sample-rate conversion. Everywhere else AVAudioEngine's output node converts to whatever rate the current output device needs, so playback stays correct across device switches. Bluetooth sends stereo (2ch) only — SBC, AAC, and aptX all max out at 2 channels. If your speaker system supports 5.1 — a Teufel Concept E via USB, say — the hardware handles channel routing and upmixing (Dolby Pro Logic II etc) on its end.
 
 ## Credits
 

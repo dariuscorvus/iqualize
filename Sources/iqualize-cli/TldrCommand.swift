@@ -59,6 +59,20 @@ struct Tldr: ParsableCommand {
             ("Enable the peak limiter", "iqualize limiter on"),
             ("Disable the peak limiter", "iqualize limiter off"),
         ]),
+        Entry(name: "apps", description: "List processes playing audio and their App Mixer state. * marks a state set by a saved rule.", examples: [
+            ("List what is playing", "iqualize apps"),
+            ("Include idle processes too", "iqualize apps --all"),
+        ]),
+        Entry(name: "mute", description: "Silence one process (PID, until it exits) or an app (bundle ID, saved as a rule).", examples: [
+            ("Mute one process", "iqualize mute 4242"),
+            ("Always mute an app", "iqualize mute com.anthropic.claudefordesktop"),
+            ("Unmute it again", "iqualize mute com.anthropic.claudefordesktop off"),
+            ("Flip a process between muted and normal", "iqualize mute 4242 toggle"),
+        ]),
+        Entry(name: "bypass-app", description: "Let one process or an app play natively, without EQ (e.g. a DAW).", examples: [
+            ("Always play an app past the EQ", "iqualize bypass-app com.apple.logic10"),
+            ("Back through the EQ", "iqualize bypass-app com.apple.logic10 off"),
+        ]),
         Entry(name: "capture", description: "Get or set whether iQualize is capturing system audio.", examples: [
             ("Show whether capture is running", "iqualize capture"),
             ("Stop capturing (no processed audio)", "iqualize capture off"),

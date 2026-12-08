@@ -101,6 +101,25 @@ public enum CLICommand {
     // OPRA catalog
     public static let searchOPRA = "searchOPRA"
     public static let importOPRA = "importOPRA"
+
+    // App Mixer. `stringArg` is the target: a PID (this process only, until
+    // it exits) or a bundle ID (a saved rule). `stringArg2` is a CLIAppRoute.
+    public static let listApps = "listApps"
+    public static let setAppRoute = "setAppRoute"
+    /// Sets the route in `stringArg2`, or back to normal if already there.
+    public static let toggleAppRoute = "toggleAppRoute"
+}
+
+/// App Mixer routes, as sent in `CLIRequest.stringArg2` and reported in
+/// `CLIAppSummary.route`.
+public enum CLIAppRoute {
+    public static let normal = "normal"
+    /// Silenced.
+    public static let muted = "muted"
+    /// Plays natively, past the EQ (#212).
+    public static let bypassed = "bypassed"
+
+    public static let all = [normal, muted, bypassed]
 }
 
 // MARK: - Response
@@ -112,18 +131,20 @@ public struct CLIResponse: Codable, Sendable {
     public var presets: [CLIPresetSummary]?
     public var bands: [CLIBandSummary]?
     public var opraProducts: [CLIOPRAProductSummary]?
+    public var apps: [CLIAppSummary]?
 
-    public init(ok: Bool, error: String? = nil, status: CLIStatusPayload? = nil, presets: [CLIPresetSummary]? = nil, bands: [CLIBandSummary]? = nil, opraProducts: [CLIOPRAProductSummary]? = nil) {
+    public init(ok: Bool, error: String? = nil, status: CLIStatusPayload? = nil, presets: [CLIPresetSummary]? = nil, bands: [CLIBandSummary]? = nil, opraProducts: [CLIOPRAProductSummary]? = nil, apps: [CLIAppSummary]? = nil) {
         self.ok = ok
         self.error = error
         self.status = status
         self.presets = presets
         self.bands = bands
         self.opraProducts = opraProducts
+        self.apps = apps
     }
 
-    public static func success(status: CLIStatusPayload? = nil, presets: [CLIPresetSummary]? = nil, bands: [CLIBandSummary]? = nil, opraProducts: [CLIOPRAProductSummary]? = nil) -> CLIResponse {
-        CLIResponse(ok: true, status: status, presets: presets, bands: bands, opraProducts: opraProducts)
+    public static func success(status: CLIStatusPayload? = nil, presets: [CLIPresetSummary]? = nil, bands: [CLIBandSummary]? = nil, opraProducts: [CLIOPRAProductSummary]? = nil, apps: [CLIAppSummary]? = nil) -> CLIResponse {
+        CLIResponse(ok: true, status: status, presets: presets, bands: bands, opraProducts: opraProducts, apps: apps)
     }
 
     public static func failure(_ message: String) -> CLIResponse {
@@ -177,8 +198,14 @@ public struct CLIStatusPayload: Codable, Sendable {
     public var runtimeRatesDiffer: Bool?
     public var runtimeResamplingActive: Bool?
     public var runtimeUnavailableReason: String?
+    /// App Mixer saved rules (bundle IDs) and the PIDs currently routed.
+    /// Optional for forward compatibility, like the fields above.
+    public var appMixerMutedApps: [String]?
+    public var appMixerBypassedApps: [String]?
+    public var appMixerMutedPIDs: [Int32]?
+    public var appMixerBypassedPIDs: [Int32]?
 
-    public init(bypassed: Bool, activePresetID: UUID, activePresetName: String, inputGainDB: Float, outputGainDB: Float, balance: Float, gainIsGlobal: Bool, outputDeviceName: String, isRunning: Bool, peakLimiter: Bool, preEqSpectrumEnabled: Bool, postEqSpectrumEnabled: Bool, appVersion: String? = nil, gitCommit: String? = nil, captureFillFrames: Int? = nil, captureDriftPpm: Double? = nil, captureUnderruns: UInt64? = nil, captureOverrunResyncs: UInt64? = nil, captureHelperRestarts: UInt64? = nil, runtimeLifecycleState: String? = nil, runtimeCaptureSampleRate: Double? = nil, runtimeCaptureChannelCount: UInt32? = nil, runtimeRenderSampleRate: Double? = nil, runtimeRenderChannelCount: UInt32? = nil, runtimeDSPSampleRate: Double? = nil, runtimeOutputDeviceUID: String? = nil, runtimeOutputDeviceNominalSampleRate: Double? = nil, runtimeOutputDeviceChannelCount: UInt32? = nil, runtimeRatesDiffer: Bool? = nil, runtimeResamplingActive: Bool? = nil, runtimeUnavailableReason: String? = nil) {
+    public init(bypassed: Bool, activePresetID: UUID, activePresetName: String, inputGainDB: Float, outputGainDB: Float, balance: Float, gainIsGlobal: Bool, outputDeviceName: String, isRunning: Bool, peakLimiter: Bool, preEqSpectrumEnabled: Bool, postEqSpectrumEnabled: Bool, appVersion: String? = nil, gitCommit: String? = nil, captureFillFrames: Int? = nil, captureDriftPpm: Double? = nil, captureUnderruns: UInt64? = nil, captureOverrunResyncs: UInt64? = nil, captureHelperRestarts: UInt64? = nil, runtimeLifecycleState: String? = nil, runtimeCaptureSampleRate: Double? = nil, runtimeCaptureChannelCount: UInt32? = nil, runtimeRenderSampleRate: Double? = nil, runtimeRenderChannelCount: UInt32? = nil, runtimeDSPSampleRate: Double? = nil, runtimeOutputDeviceUID: String? = nil, runtimeOutputDeviceNominalSampleRate: Double? = nil, runtimeOutputDeviceChannelCount: UInt32? = nil, runtimeRatesDiffer: Bool? = nil, runtimeResamplingActive: Bool? = nil, runtimeUnavailableReason: String? = nil, appMixerMutedApps: [String]? = nil, appMixerBypassedApps: [String]? = nil, appMixerMutedPIDs: [Int32]? = nil, appMixerBypassedPIDs: [Int32]? = nil) {
         self.bypassed = bypassed
         self.activePresetID = activePresetID
         self.activePresetName = activePresetName
@@ -210,6 +237,10 @@ public struct CLIStatusPayload: Codable, Sendable {
         self.runtimeRatesDiffer = runtimeRatesDiffer
         self.runtimeResamplingActive = runtimeResamplingActive
         self.runtimeUnavailableReason = runtimeUnavailableReason
+        self.appMixerMutedApps = appMixerMutedApps
+        self.appMixerBypassedApps = appMixerBypassedApps
+        self.appMixerMutedPIDs = appMixerMutedPIDs
+        self.appMixerBypassedPIDs = appMixerBypassedPIDs
     }
 }
 
@@ -260,5 +291,38 @@ public struct CLIOPRAProductSummary: Codable, Sendable {
         self.vendorName = vendorName
         self.productName = productName
         self.curveAuthors = curveAuthors
+    }
+}
+
+/// One audio process as the App Mixer sees it.
+public struct CLIAppSummary: Codable, Sendable, Equatable {
+    public var pid: Int32
+    /// Display name of the app the process belongs to (its outermost .app
+    /// bundle), or the executable name for a process outside any bundle.
+    public var name: String
+    /// The process's own bundle ID, e.g. a helper's.
+    public var bundleID: String?
+    /// Bundle ID of the outermost app; nil outside any bundle.
+    public var appBundleID: String?
+    /// True for a helper bundled inside another app (Electron/Chromium audio
+    /// services, WebKit content processes, ...).
+    public var isHelper: Bool
+    /// Whether the process is currently playing audio.
+    public var isPlaying: Bool
+    /// A CLIAppRoute value.
+    public var route: String
+    /// What set the route: "process", "helper" (a helper bundle-ID rule),
+    /// "app" (an app bundle-ID rule), or nil for normal.
+    public var routeSource: String?
+
+    public init(pid: Int32, name: String, bundleID: String?, appBundleID: String?, isHelper: Bool, isPlaying: Bool, route: String, routeSource: String?) {
+        self.pid = pid
+        self.name = name
+        self.bundleID = bundleID
+        self.appBundleID = appBundleID
+        self.isHelper = isHelper
+        self.isPlaying = isPlaying
+        self.route = route
+        self.routeSource = routeSource
     }
 }

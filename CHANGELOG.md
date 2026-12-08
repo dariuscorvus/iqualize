@@ -2,6 +2,16 @@
 
 All notable changes to iQualize will be documented in this file.
 
+## [0.62.0] - 2026-12-07
+
+### Added
+- App Mixer: silence individual apps or processes, or let them play natively past the EQ (#212). An app rule is saved by bundle ID and also covers the app's helper processes, so muting Claude silences the Chromium audio service that actually plays its videos. A PID mutes or bypasses just that process until it exits. Controlled from the menu bar's new App Mixer submenu (per app: Mute, Play Without EQ, and the saved "Always ..." variants; saved rules for apps that aren't running can be removed there) and from the CLI (`iqualize apps`, `iqualize mute`, `iqualize bypass-app`). `iqualize status` and the Diagnostics window report the active routing. A new Settings → Audio option, off by default, lists helper processes separately so each can be muted on its own. Silenced processes are excluded from the EQ tap and held in a second, never-read mute tap anchored in its own private aggregate, so changes take effect in about 20 ms without restarting capture. Muting wins over the call pass-through (#131).
+
+## [0.61.0] - 2026-10-22
+
+### Changed
+- Wired and USB stereo outputs running at a rate other than 48 kHz (a 44.1 kHz headphone jack, a 96 kHz DAC) are now captured directly from the device at its own rate. Audio no longer goes through a 48 kHz round trip, and because capture and output share the device clock, the drift compensator settles at a ratio of exactly 1.0 and passes samples through without interpolation. Bluetooth, AirPlay, multi-channel and 48 kHz devices keep the global tap as before, and so does any device whose direct tap fails to start.
+
 ## [0.60.1] - 2026-08-17
 
 ### Fixed

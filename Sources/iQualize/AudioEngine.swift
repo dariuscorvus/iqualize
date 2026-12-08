@@ -2,6 +2,7 @@ import CoreAudio
 import AudioToolbox
 import AVFAudio
 import Foundation
+import IQCaptureProtocol
 import IQRingAtomics
 import Observation
 import os.log
@@ -444,11 +445,28 @@ final class AudioEngine {
         captureClient?.telemetrySnapshot()
     }
 
+    // MARK: - App Mixer
+
+    /// Per-process routing the capture helper applies (App Mixer). Owned by
+    /// AppMixerController; kept here so every helper start, including
+    /// recoveries and device switches, launches with the current sets.
+    private(set) var processRouting: CaptureProcessRouting = .empty
+
+    /// Takes effect immediately on a running helper. While capture is off
+    /// there is no helper and no tap, so nothing is muted or bypassed until
+    /// the next start, which carries these sets.
+    func setProcessRouting(_ routing: CaptureProcessRouting) {
+        guard routing != processRouting else { return }
+        processRouting = routing
+        captureClient?.sendRouting(routing)
+    }
+
     /// Reads the immutable runtime status and lock-free capture counters without
     /// touching the graph. Diagnostics callers may invoke this while playback is
     /// active; it never starts, stops, or rebuilds audio resources.
     func runtimeDiagnosticsSnapshot() -> AudioRuntimeDiagnosticsSnapshot {
-        AudioRuntimeDiagnosticsSnapshot(status: runtimeStatus, captureTelemetry: captureTelemetry())
+        AudioRuntimeDiagnosticsSnapshot(status: runtimeStatus, captureTelemetry: captureTelemetry(),
+                                        processRouting: processRouting)
     }
 
     init() {
@@ -514,7 +532,9 @@ final class AudioEngine {
                 self.applyLifecycleSnapshot(await lifecycleCoordinator.snapshot())
             }
         }
-        try client.start(helperURL: captureHelperURL())
+        try client.start(helperURL: captureHelperURL(),
+                         deviceUID: runtimeStatus.outputDevice?.deviceTapUID,
+                         routing: processRouting)
         self.captureClient = client
 
         let sampleRate = client.sampleRate

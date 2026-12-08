@@ -57,6 +57,21 @@ nonisolated(unsafe) var knownProcessObjects: Set<AudioObjectID> = []
 /// once at appearance would miss nearly everyone.
 nonisolated(unsafe) var pendingNewProcesses: [AudioObjectID: Int] = [:]
 
+// App Mixer state (see "App Mixer" below). Main-queue only: the poll timer and
+// the stdin control reader both hop onto the main queue before touching it.
+/// Desired PID sets, as last received from the app.
+nonisolated(unsafe) var processRouting = CaptureProcessRouting.empty
+/// The mute tap: a muted mixdown tap of every silenced process, never read.
+nonisolated(unsafe) var muteTapID = AudioObjectID(kAudioObjectUnknown)
+nonisolated(unsafe) var muteTapDescription: AnyObject?
+/// Private aggregate that anchors the mute tap. Never started, no IOProc.
+nonisolated(unsafe) var muteAggID = AudioObjectID(kAudioObjectUnknown)
+/// Process objects currently held in the mute tap.
+nonisolated(unsafe) var appliedMutedObjects: [AudioObjectID] = []
+/// Process objects excluded from the EQ tap on the App Mixer's behalf.
+nonisolated(unsafe) var routedExclusions: [AudioObjectID] = []
+nonisolated(unsafe) var lastMuteTapError: OSStatus = noErr
+
 // MARK: - Helpers
 
 func stderrLog(_ s: String) {
@@ -96,6 +111,14 @@ func caCheckExit(_ status: OSStatus, stage: CaptureStartupFailure.Stage,
 @Sendable func cleanup() {
     micPollTimer?.cancel()
     micPollTimer = nil
+    if muteAggID != kAudioObjectUnknown {
+        AudioHardwareDestroyAggregateDevice(muteAggID)
+    }
+    if muteTapID != kAudioObjectUnknown {
+        if #available(macOS 14.2, *) {
+            AudioHardwareDestroyProcessTap(muteTapID)
+        }
+    }
     if aggID != kAudioObjectUnknown {
         if let p = procID {
             AudioDeviceStop(aggID, p)
@@ -206,26 +229,176 @@ func micUsingProcesses() -> Set<AudioObjectID> {
     Set(processObjectList().filter(processInCall))
 }
 
-/// Push the current exclusion list (base + mic users) into the live tap.
-/// kAudioTapPropertyDescription is documented settable on an existing tap.
+/// Push the current exclusion list (base + mic users + App Mixer) into the
+/// live tap. kAudioTapPropertyDescription is documented settable on an
+/// existing tap.
 @available(macOS 14.2, *)
 func applyTapExclusions() {
     guard let desc = tapDescription as? CATapDescription,
           tapID != kAudioObjectUnknown else { return }
-    desc.processes = baseExcludedObjects + excludedMicUsers.filter { !baseExcludedObjects.contains($0) }
+    var processes = baseExcludedObjects
+    for obj in excludedMicUsers where !processes.contains(obj) { processes.append(obj) }
+    for obj in routedExclusions where !processes.contains(obj) { processes.append(obj) }
+    desc.processes = processes
+    let err = setTapDescription(tapID, desc)
+    if err != noErr {
+        os_log(.error, log: capLog, "tap description update failed: OSStatus %{public}d", err)
+    }
+}
+
+@available(macOS 14.2, *)
+func setTapDescription(_ tap: AudioObjectID, _ desc: CATapDescription) -> OSStatus {
     var address = AudioObjectPropertyAddress(
         mSelector: kAudioTapPropertyDescription,
         mScope: kAudioObjectPropertyScopeGlobal,
         mElement: kAudioObjectPropertyElementMain
     )
     var descRef: CATapDescription? = desc
-    let err = withUnsafeMutablePointer(to: &descRef) { ptr in
-        AudioObjectSetPropertyData(tapID, &address, 0, nil,
+    return withUnsafeMutablePointer(to: &descRef) { ptr in
+        AudioObjectSetPropertyData(tap, &address, 0, nil,
                                    UInt32(MemoryLayout<CATapDescription?>.stride), ptr)
     }
-    if err != noErr {
-        os_log(.error, log: capLog, "tap description update failed: OSStatus %{public}d", err)
+}
+
+func pidToObject(_ pid: pid_t) -> AudioObjectID {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var p = pid
+    var obj = AudioObjectID(kAudioObjectUnknown)
+    var sz = UInt32(MemoryLayout<AudioObjectID>.size)
+    let err = AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &address,
+        UInt32(MemoryLayout<pid_t>.size), &p,
+        &sz, &obj
+    )
+    return err == noErr ? obj : AudioObjectID(kAudioObjectUnknown)
+}
+
+// MARK: - App Mixer
+//
+// Silenced processes are excluded from the EQ tap (otherwise the app's render
+// would play them again) and held in a second, private mute tap that nobody
+// reads. Bypassed processes are only excluded from the EQ tap, so they play
+// natively without EQ (#212).
+//
+// Measured on macOS 26.6.2 (Spikes/MuteTapSpike, 2026-12-07): a .muted tap
+// with no reader does NOT silence a process that is in its description from
+// creation, but does once the tap belongs to a private aggregate (even one
+// never started), and live description updates take effect in ~15-20 ms.
+// So the mute tap is created empty, anchored in its own never-started
+// aggregate, and only ever changed live. It stays out of the capture
+// aggregate on purpose: that IOProc copies every input buffer into the ring,
+// and silenced audio would reach the EQ.
+//
+// Muting wins over the call exclusion (#131): a silenced process that takes
+// the microphone stays silenced, because its mute-tap membership does not
+// depend on the EQ tap's exclusion list.
+
+/// Resolves PIDs to process objects. A PID without an object yet (the
+/// process has not touched Core Audio) is skipped and retried on later polls.
+func resolveProcessObjects(_ pids: Set<Int32>) -> [AudioObjectID] {
+    pids.sorted().map { pidToObject($0) }.filter { $0 != kAudioObjectUnknown }
+}
+
+@available(macOS 14.2, *)
+func createMuteTap() {
+    let desc = CATapDescription(stereoMixdownOfProcesses: [])
+    desc.uuid = UUID()
+    desc.muteBehavior = .muted
+    desc.isPrivate = true
+    desc.name = "iQualize-App-Mixer-Mute"
+    var tap = AudioObjectID(kAudioObjectUnknown)
+    let tapErr = AudioHardwareCreateProcessTap(desc, &tap)
+    guard tapErr == noErr else {
+        os_log(.error, log: capLog,
+               "mute tap creation failed: OSStatus %{public}d — muting unavailable", tapErr)
+        return
     }
+    let aggDesc: [String: Any] = [
+        kAudioAggregateDeviceNameKey: "iQualize-App-Mixer-Mute",
+        kAudioAggregateDeviceUIDKey: UUID().uuidString,
+        kAudioAggregateDeviceIsPrivateKey: true,
+        kAudioAggregateDeviceIsStackedKey: false,
+        kAudioAggregateDeviceTapAutoStartKey: true,
+        kAudioAggregateDeviceTapListKey: [
+            [kAudioSubTapUIDKey: desc.uuid.uuidString]
+        ],
+    ]
+    var agg = AudioObjectID(kAudioObjectUnknown)
+    let aggErr = AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &agg)
+    guard aggErr == noErr else {
+        os_log(.error, log: capLog,
+               "mute aggregate creation failed: OSStatus %{public}d — muting unavailable", aggErr)
+        AudioHardwareDestroyProcessTap(tap)
+        return
+    }
+    muteTapID = tap
+    muteTapDescription = desc
+    muteAggID = agg
+    os_log(.default, log: capLog, "mute tap ready id=%{public}d", tap)
+}
+
+@available(macOS 14.2, *)
+func setMuteTapProcesses(_ objects: [AudioObjectID]) -> Bool {
+    guard let desc = muteTapDescription as? CATapDescription,
+          muteTapID != kAudioObjectUnknown else { return false }
+    desc.processes = objects
+    let err = setTapDescription(muteTapID, desc)
+    if err != noErr {
+        // Retried every poll tick; log each distinct failure once.
+        if err != lastMuteTapError {
+            os_log(.error, log: capLog, "mute tap update failed: OSStatus %{public}d", err)
+        }
+        lastMuteTapError = err
+        return false
+    }
+    lastMuteTapError = noErr
+    return true
+}
+
+/// Brings both taps in line with `processRouting`. Ordered so a process
+/// changing state is never briefly audible unprocessed: one being silenced
+/// joins the mute tap before it leaves the EQ tap, one being released
+/// rejoins the EQ tap before it leaves the mute tap.
+@available(macOS 14.2, *)
+func applyProcessRouting() {
+    let muteAvailable = muteTapID != kAudioObjectUnknown
+    let muted = muteAvailable ? resolveProcessObjects(processRouting.muted) : []
+    let bypassed = resolveProcessObjects(processRouting.bypassed)
+    guard muted != appliedMutedObjects
+            || exclusions(muted: muted, bypassed: bypassed) != routedExclusions else { return }
+
+    // 1. Silence newcomers first, keeping the ones on their way out for now.
+    let union = appliedMutedObjects + muted.filter { !appliedMutedObjects.contains($0) }
+    if union != appliedMutedObjects, setMuteTapProcesses(union) {
+        appliedMutedObjects = union
+    }
+    // 2. Exclude from the EQ tap only what the mute tap actually holds: if
+    //    the mute update failed, the process stays audible through the EQ
+    //    instead of playing unprocessed.
+    let held = muted.filter { appliedMutedObjects.contains($0) }
+    let wanted = exclusions(muted: held, bypassed: bypassed)
+    if wanted != routedExclusions {
+        routedExclusions = wanted
+        applyTapExclusions()
+    }
+    // 3. Release the ones that left, now that they are back in the EQ tap.
+    if appliedMutedObjects != held, setMuteTapProcesses(held) {
+        appliedMutedObjects = held
+    }
+    os_log(.default, log: capLog,
+           "app mixer: %{public}d muted, %{public}d bypassed (of %{public}d/%{public}d requested)",
+           appliedMutedObjects.count, bypassed.count,
+           processRouting.muted.count, processRouting.bypassed.count)
+}
+
+func exclusions(muted: [AudioObjectID], bypassed: [AudioObjectID]) -> [AudioObjectID] {
+    var result = muted
+    for obj in bypassed where !result.contains(obj) { result.append(obj) }
+    return result
 }
 
 /// Refresh the live tap when a newly-launched app starts playing.
@@ -295,6 +468,56 @@ func pollMicUsers() {
     }
 }
 
+// MARK: - Tap construction
+
+@available(macOS 14.2, *)
+func configureCaptureTap(_ desc: CATapDescription) {
+    desc.uuid = UUID()
+    desc.muteBehavior = .muted
+    desc.name = "iQualize-EQ-Capture"
+}
+
+func readTapFormat(_ tap: AudioObjectID, _ format: inout AudioStreamBasicDescription) -> OSStatus {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioTapPropertyFormat,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+    return AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format)
+}
+
+/// The IOProc copy loop and the app's reader both assume interleaved Float32;
+/// the global tap is that by contract, a device tap only if its stream is.
+func isInterleavedFloat32(_ format: AudioStreamBasicDescription) -> Bool {
+    format.mFormatID == kAudioFormatLinearPCM
+        && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+        && format.mBitsPerChannel == 32
+}
+
+/// A muted tap on the first output stream of `deviceUID`, reporting that
+/// stream's own format, or nil if Core Audio refuses it.
+@available(macOS 14.2, *)
+func createDeviceTap(deviceUID: String, excluding excluded: [AudioObjectID])
+    -> (id: AudioObjectID, description: CATapDescription, format: AudioStreamBasicDescription)? {
+    let desc = CATapDescription(excludingProcesses: excluded, deviceUID: deviceUID, stream: 0)
+    configureCaptureTap(desc)
+    var id = AudioObjectID(kAudioObjectUnknown)
+    var status = AudioHardwareCreateProcessTap(desc, &id)
+    var format = AudioStreamBasicDescription()
+    if status == noErr {
+        status = readTapFormat(id, &format)
+        if status != noErr { AudioHardwareDestroyProcessTap(id) }
+    }
+    guard status == noErr else {
+        os_log(.error, log: capLog, "device tap on %{public}@ failed: OSStatus %{public}d — keeping global tap",
+               deviceUID, status)
+        return nil
+    }
+    return (id, desc, format)
+}
+
 // MARK: - Entry point (gated on macOS 14.2 for CATap availability)
 
 @available(macOS 14.2, *)
@@ -303,23 +526,6 @@ func run() {
     // 1. Resolve PIDs to exclude (parent + self) so we don't tap audio
     //    iQualize main or this helper produce.
     let parentPID = getppid()
-    var translateAddr = AudioObjectPropertyAddress(
-        mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain
-    )
-
-    func pidToObject(_ pid: pid_t) -> AudioObjectID {
-        var p = pid
-        var obj = AudioObjectID(kAudioObjectUnknown)
-        var sz = UInt32(MemoryLayout<AudioObjectID>.size)
-        AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject), &translateAddr,
-            UInt32(MemoryLayout<pid_t>.size), &p,
-            &sz, &obj
-        )
-        return obj
-    }
 
     var excluded: [AudioObjectID] = []
     let parentObj = pidToObject(parentPID)
@@ -337,11 +543,19 @@ func run() {
                "call exclusion at start: %{public}@", processLogName(obj))
     }
 
+    // App Mixer startup sets (CaptureProcessRouting). Bypassed processes are
+    // excluded from the first tap already. Silenced ones are only excluded
+    // once the mute tap exists (after the handshake, step 9): until then
+    // they stay in the EQ tap rather than playing unprocessed.
+    processRouting = CaptureProcessRouting.fromArguments(CommandLine.arguments)
+    routedExclusions = resolveProcessObjects(processRouting.bypassed)
+    for obj in routedExclusions where !excluded.contains(obj) {
+        excluded.append(obj)
+    }
+
     // 2. Create CATap
-    let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
-    tapDesc.uuid = UUID()
-    tapDesc.muteBehavior = .muted
-    tapDesc.name = "iQualize-EQ-Capture"
+    var tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
+    configureCaptureTap(tapDesc)
 
     os_log(.default, log: capLog, "about to create process tap")
     caCheckExit(
@@ -352,17 +566,36 @@ func run() {
     os_log(.default, log: capLog, "tap created id=%{public}d", tapID)
 
     // 3. Read tap format
-    var formatAddr = AudioObjectPropertyAddress(
-        mSelector: kAudioTapPropertyFormat,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain
-    )
     var tapFormat = AudioStreamBasicDescription()
-    var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
     caCheckExit(
-        AudioObjectGetPropertyData(tapID, &formatAddr, 0, nil, &formatSize, &tapFormat),
+        readTapFormat(tapID, &tapFormat),
         stage: .tapFormat, "Failed to read tap format", exitCode: 11
     )
+
+    // 3b. The global tap reports one fixed rate (48 kHz as measured). When the app offers its output
+    //     device and that device runs stereo at another rate, tap the device
+    //     directly so its audio arrives unconverted (CaptureTapChoice). Any
+    //     failure keeps the global tap.
+    if let deviceUID = CaptureTapChoice.deviceUID(fromArguments: CommandLine.arguments),
+       let device = createDeviceTap(deviceUID: deviceUID, excluding: excluded) {
+        if isInterleavedFloat32(device.format),
+           CaptureTapChoice.prefersDeviceTap(globalSampleRate: tapFormat.mSampleRate,
+                                             deviceSampleRate: device.format.mSampleRate,
+                                             deviceChannels: device.format.mChannelsPerFrame) {
+            AudioHardwareDestroyProcessTap(tapID)
+            tapID = device.id
+            tapDesc = device.description
+            tapDescription = tapDesc
+            tapFormat = device.format
+            os_log(.default, log: capLog, "device tap adopted: %{public}@ at %{public}.0f Hz",
+                   deviceUID, tapFormat.mSampleRate)
+        } else {
+            AudioHardwareDestroyProcessTap(device.id)
+            os_log(.default, log: capLog,
+                   "device tap not needed: %{public}@ is %{public}u ch at %{public}.0f Hz",
+                   deviceUID, device.format.mChannelsPerFrame, device.format.mSampleRate)
+        }
+    }
     let sampleRate = tapFormat.mSampleRate
     let channels = tapFormat.mChannelsPerFrame
     let ringFrames = 16384
@@ -521,14 +754,27 @@ func run() {
            "handshake sent: %{public}d/%{public}d bytes  sr=%{public}.0f ch=%{public}u",
            bytesWritten, lineCount, sampleRate, channels)
 
-    // 7. Watch stdin for EOF (parent died) on a background thread
+    // 7. Read App Mixer routing lines from stdin on a background thread;
+    //    EOF means the parent died or stopped us.
     let stdinThread = Thread {
-        var buf = [UInt8](repeating: 0, count: 64)
+        var splitter = CaptureLineSplitter()
+        var buf = [UInt8](repeating: 0, count: 4096)
         while true {
             let n = read(STDIN_FILENO, &buf, buf.count)
             if n <= 0 {
                 cleanupOnce()
                 exit(0)
+            }
+            for line in splitter.append(Data(buf[0..<n])) {
+                guard let routing = CaptureProcessRouting.decodeLine(line) else {
+                    os_log(.error, log: capLog, "ignoring unrecognized control line (%{public}d bytes)",
+                           line.count)
+                    continue
+                }
+                DispatchQueue.main.async {
+                    processRouting = routing
+                    applyProcessRouting()
+                }
             }
         }
     }
@@ -544,9 +790,20 @@ func run() {
     timer.setEventHandler {
         pollMicUsers()
         pollNewOutputProcesses()
+        // A routed PID can gain its process object after the app sent it
+        // (the process had not touched Core Audio yet); re-resolve each tick.
+        applyProcessRouting()
     }
     timer.resume()
     micPollTimer = timer
+
+    // 9. App Mixer mute tap. Built only after the handshake: the capture tap
+    //    above proved the audio-capture permission is granted, and a tap
+    //    description update made while that permission was still pending hung
+    //    coreaudiod in the spike. Routing lines queued on stdin are applied
+    //    after this, since both run on the main queue.
+    createMuteTap()
+    applyProcessRouting()
 }
 
 // Dispatch-based signal handling. C signal handlers run in a context where

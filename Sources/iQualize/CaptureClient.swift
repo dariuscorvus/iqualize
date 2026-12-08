@@ -142,21 +142,80 @@ final class CaptureClient: @unchecked Sendable {
 
     /// Launches the helper, reads the handshake, maps its shared memory.
     /// Throws if anything fails — caller should treat as a hard error.
-    func start(helperURL: URL) throws {
+    /// `deviceUID` offers the helper a device-bound tap on that output device
+    /// (see CaptureTapChoice); the handshake reports which format it chose.
+    /// A helper that fails to start with the offer is relaunched without it,
+    /// so a device whose direct tap breaks still gets the global tap.
+    /// `routing` is the App Mixer's current per-process routing, passed as
+    /// startup arguments so a relaunched helper builds its first tap with
+    /// it; later changes go through `sendRouting(_:)`.
+    func start(helperURL: URL, deviceUID: String? = nil,
+               routing: CaptureProcessRouting = .empty) throws {
+        do {
+            try launch(helperURL: helperURL, deviceUID: deviceUID, routing: routing)
+        } catch CaptureClientError.helperStartupFailed(let failure) where deviceUID != nil {
+            os_log(.error, log: clientLog,
+                   "capture helper failed with a device tap (stage %{public}@); retrying with the global tap",
+                   failure.stage.rawValue)
+            try launch(helperURL: helperURL, deviceUID: nil, routing: routing)
+        }
+    }
+
+    /// Sends the complete App Mixer routing to the running helper as one
+    /// control line on its stdin. Returns false when there is no live helper
+    /// or the write fails; the next helper start carries the routing anyway.
+    @discardableResult
+    func sendRouting(_ routing: CaptureProcessRouting) -> Bool {
+        guard !intentionallyStopping,
+              let pipe = process?.standardInput as? Pipe,
+              let line = try? routing.encodedLine() else { return false }
+        let fd = pipe.fileHandleForWriting.fileDescriptor
+        // A helper that just died leaves a broken pipe. Without this, the
+        // write would raise SIGPIPE and take the whole app down.
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        return line.withUnsafeBytes { buf -> Bool in
+            guard var p = buf.baseAddress else { return false }
+            var remaining = buf.count
+            while remaining > 0 {
+                let n = write(fd, p, remaining)
+                if n < 0 && errno == EINTR { continue }
+                if n <= 0 {
+                    os_log(.error, log: clientLog,
+                           "routing write to capture helper failed: errno %{public}d", errno)
+                    return false
+                }
+                remaining -= n
+                p = p.advanced(by: n)
+            }
+            return true
+        }
+    }
+
+    private func launch(helperURL: URL, deviceUID: String?, routing: CaptureProcessRouting) throws {
         guard FileManager.default.isExecutableFile(atPath: helperURL.path) else {
             throw CaptureClientError.helperMissing(path: helperURL.path)
         }
 
         let proc = Process()
         proc.executableURL = helperURL
+        var arguments: [String] = []
+        if let deviceUID {
+            arguments += [CaptureTapChoice.deviceUIDArgument, deviceUID]
+        }
+        arguments += routing.arguments
+        if !arguments.isEmpty {
+            proc.arguments = arguments
+        }
         let stdoutPipe = Pipe()
         let stdinPipe = Pipe()
         proc.standardOutput = stdoutPipe
         proc.standardInput = stdinPipe
         // Leave stderr inherited so helper errors land in iQualize's log.
-        proc.terminationHandler = { [weak self] _ in
+        proc.terminationHandler = { [weak self] terminated in
             guard let self else { return }
-            if self.intentionallyStopping { return }
+            // A helper released by stop() can report its exit after start()
+            // has relaunched; only the current helper's exit is unexpected.
+            if self.intentionallyStopping || self.process !== terminated { return }
             os_log(.error, log: clientLog,
                    "capture helper terminated unexpectedly")
             Task { @MainActor in

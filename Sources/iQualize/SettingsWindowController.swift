@@ -30,6 +30,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var startAtLoginCheckbox: NSButton!
     private var linkGainCheckbox: NSButton!
     private var installCLIButton: NSButton!
+    private var perHelperRulesCheckbox: NSButton!
+    /// Lets the owner re-resolve App Mixer routing after a setting changes.
+    var onAppMixerSettingsChanged: (() -> Void)?
 
     init(audioEngine: AudioEngine, presetStore: PresetStore, settings: SettingsStore, eqWindowController: EQWindowController?) {
         self.audioEngine = audioEngine
@@ -138,6 +141,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         maxGainRow.addArrangedSubview(autoScaleCheckbox)
 
         mainStack.addArrangedSubview(maxGainRow)
+
+        perHelperRulesCheckbox = NSButton(checkboxWithTitle: "App Mixer: control helper processes separately",
+                                          target: self, action: #selector(togglePerHelperRules(_:)))
+        perHelperRulesCheckbox.state = state.appMixerPerHelperRules ? .on : .off
+        mainStack.addArrangedSubview(perHelperRulesCheckbox)
+
+        let perHelperHint = NSTextField(wrappingLabelWithString:
+            "Lists the helper processes that play an app's sound (such as a built-in browser's audio service) and lets you mute each one on its own.")
+        perHelperHint.font = .systemFont(ofSize: 11)
+        perHelperHint.textColor = .secondaryLabelColor
+        // Same width cap as the CLI hint below, so the label wraps instead of widening the window.
+        perHelperHint.preferredMaxLayoutWidth = 280
+        mainStack.addArrangedSubview(perHelperHint)
 
         // ── Display ──
         let displayHeader = makeSectionHeader("Display")
@@ -315,6 +331,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     // MARK: - Actions
+
+    @objc private func togglePerHelperRules(_ sender: NSButton) {
+        settings.set(\.appMixerPerHelperRules, sender.state == .on)
+        onAppMixerSettingsChanged?()
+    }
 
     @objc private func togglePeakLimiter(_ sender: NSButton) {
         audioEngine.peakLimiter = sender.state == .on

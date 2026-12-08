@@ -60,6 +60,11 @@ protocol CLICommandHandling: AnyObject {
     // OPRA catalog
     func searchOPRA(query: String) async throws -> [CLIOPRAProductSummary]
     func importOPRA(query: String, curveAuthor: String?, overwrite: Bool) async throws -> CLIPresetSummary
+
+    // App Mixer
+    func listAppMixerEntries() -> [CLIAppSummary]
+    func setAppRoute(target: String, route: String) throws
+    func toggleAppRoute(target: String, route: String) throws
 }
 
 /// Thrown by `CLICommandHandling` methods to surface a user-facing error message.
@@ -446,6 +451,21 @@ final class CLIControlServer: @unchecked Sendable {
             do {
                 try handler.exportPreset(idOrName: request.stringArg, outputPath: outputPath)
                 return .success()
+            } catch let e as CLIHandlerError { return .failure(e.message) } catch { return .failure(error.localizedDescription) }
+
+        case CLICommand.listApps:
+            return .success(status: handler.statusSnapshot(), apps: handler.listAppMixerEntries())
+
+        case CLICommand.setAppRoute, CLICommand.toggleAppRoute:
+            guard let target = request.stringArg else { return .failure("missing PID or bundle ID") }
+            guard let route = request.stringArg2 else { return .failure("missing route") }
+            do {
+                if request.command == CLICommand.setAppRoute {
+                    try handler.setAppRoute(target: target, route: route)
+                } else {
+                    try handler.toggleAppRoute(target: target, route: route)
+                }
+                return .success(status: handler.statusSnapshot(), apps: handler.listAppMixerEntries())
             } catch let e as CLIHandlerError { return .failure(e.message) } catch { return .failure(error.localizedDescription) }
 
         default:
